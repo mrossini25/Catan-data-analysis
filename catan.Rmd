@@ -1,0 +1,279 @@
+---
+title: "Eksploratorna analiza skupa podataka o Catanu"
+author: "Marin Rossini, Vanja Vukmanović"
+date: "2025-01-02"
+output:
+  pdf_document: default
+  html_document: default
+---
+
+```{r setup, include=FALSE}
+library(readr)
+library(dplyr)
+library(class)
+library(tidyverse)
+library(slider)
+library(caret)
+library(e1071)
+library(ggplot2)
+library(reshape2)
+knitr::opts_chunk$set(echo = TRUE)
+```
+
+## Uvod
+
+Settlers of Catan vrlo je popularna društvena igra koju je dizajnirao Klaus Teuber. Cilj igre je skupiti 10 pobjedničkih bodova, a zahtjeva dobro upravljanje resursima, taktičko razmišljanje o postavljanju vlastitih objekata i cesta, kvalitetnu komunikaciju sa suigračima te nešto sreće. Naš zadatak je istražiti dobiveni dataset i pokušati pronaći neke zanimljive statistike i karakteristike u njemu.
+
+## Početni skup podataka
+
+U početnom skupu podataka nalaze se statistički podaci 50 odigranih partija Catana. U njemu se nalaze stupci koji nam govore koji je bio početni poredak igrača, njihov konačni broj bodova, broj puta koliko je svaki broj pao u jednoj partiji (nažalost, samo ukupan broj, ne za svakog broja pojedinačno), pozicije početnih settlementa i njihovih resursa, te količine resursa koje je pojedini igrač dobio i izgubio u određenim segmentima igre (broj resursa dobiven kroz bacanja, resursi dobiveni i dani kroz razmjenu s drugim igračima ili bankom, broj resursa dobivenih i izgubljenih zbog lovca).
+
+```{r}
+catan <- read_csv("Datasets/SettlersOfCatanStats.csv")
+head(catan)
+glimpse(catan)
+```
+
+## Dodavanje stupca Plasman
+
+Za lakše uspoređivanje igrača dodan je stupac Plasman, koji označava poziciju u završenoj partiji Catana.
+
+```{r}
+catan <- catan %>% group_by(gameNum) %>% mutate(plasman = rank(-points, ties.method = "min")) %>% ungroup()
+```
+
+## Dodavanje stupca Pobjednik
+
+Isto tako, dodan je stupac Pobjednik da lakše uspoređujemo samo pobjednike s ostalim igračima.
+
+```{r}
+catan <- catan %>% mutate(pobjednik = ifelse(plasman == 1, 1, 0))
+
+catan$plasman <- factor(catan$plasman)
+catan$pobjednik <- factor(catan$pobjednik)
+```
+
+## Dodavanje stupca Combinations
+
+Stupac Combinations predstavlja broj pozitivnih ishoda bacanja kockice za početne settlemente. Na primjer, ako je netko stavio settlement na broj 6, broj pozitivnih ishoda bacanja kockice jest 5 (1+5, 5+1, 2+4, 4+2, 3+3) ili za broj 2, broj pozitivnih ishoda bacanja kockice je samo 1 (1+1). Ako je netko dvaput stavio na isti broj, taj broj brojio dva puta. Ovaj stupac nam može pomoći u otkrivanju koliko je početna pozicija kvalitetna za svakog igrača.
+
+```{r}
+catan$combinations <- 6-abs(7-catan$settlement1)+
+  6-abs(7-catan$...18)+
+  6-abs(7-catan$...20)+
+  6-abs(7-catan$settlement2)+
+  6-abs(7-catan$...24)+
+  6-abs(7-catan$...26)
+```
+
+## Graf frekvencija pojavljivanja svakog broja
+
+Prva stvar koja nas zanima jest koliko su (u svih 50 partija ukupno) bacanja bila pravilno raspoređena. Želimo vidjeti hoće li nakon 50 odigranih partija Catana distribucija bacanja biti pravila.
+
+```{r}
+bacanja <- catan %>% select('2':'12') %>% distinct()
+#bacanja
+
+sumaBacanja <- sapply(bacanja, sum) %>% as.data.frame()
+sumaBacanja$broj <- 2:12
+
+ggplot(sumaBacanja, aes(x = broj, y = .)) +
+  geom_bar(stat = "identity", fill = "dodgerblue") +
+  labs(title = "Frekvencija brojeva na kockicama",
+       x = "Broj na kockici",
+       y = "Frekvencija") +
+  theme_minimal()
+```
+
+Kao što možemo vidjeti, distribucija bacanja djeluje savršeno, čak i malo sumnjivo savršeno. Mislim da se svi sa sigurnošću možemo složiti da u svakoj partiji koju odigramo imamo osjećaj da barem jedan broj uvijek bude bačen ili puno češće ili puno rjeđe od očekivanog, ali izgleda da sve dođe na svoje kada je uzorak puno veći.
+
+## Prosječan broj bodova po početnoj poziciji igrača i povezanost sa brojem kombinacija
+
+Sljedeća stvar koju ćemo promatrati je koliko su prosječno bodova ostvarivali igrači na svakoj početnoj poziciji i koliko su igrači na svakoj početnoj poziciji kvalitetno postavili svoje settlemente, odnosno koliko imaju odgovarajućih kombinacija.
+
+```{r}
+prosjBod <- catan %>% group_by(player) %>% summarise(mean(points))
+
+stats_for_players <- catan %>%
+  group_by(player) %>%
+  summarise(combinations=mean(combinations),
+            points=mean(points))
+```
+
+```{r}
+ggplot(prosjBod, aes(x = player, y = `mean(points)`)) +
+  geom_bar(stat = "identity", fill = "dodgerblue") +
+  labs(title = "Prosječan broj bodova po početnoj poziciji igrača",
+       x = "Početna pozicija igrača",
+       y = "Prosječno bodova") +
+  theme_minimal()
+
+barplot(
+  height = rbind(stats_for_players$combinations/mean(stats_for_players$combinations)*10, 
+                 stats_for_players$points/mean(stats_for_players$points)*10),
+  beside = TRUE,
+  names.arg = stats_for_players$player,
+  legend.text = c("Combinations","Points"),
+  col = c("blue","red"),
+  xlab="Početna pozicija",
+  ylab="Vrijednosti (skalirano)",
+  main = "Usporedba broja odgovarajućih kobinacija
+  i broja bodova prema početnoj poziciji",
+  args.legend = list(x="topright", bty="n"),
+  ylim = c(0,14)
+)
+```
+
+Prvi od dva grafa pokazuje prosječan broj bodova igrača na svakoj početnoj poziciji. Vidimo da igrači koji počinju kao drugi prosječno ostvaruju najveći broj bodova, malo iznad 8. Da to nije potpuno slučajno, potvrđuje drugi graf na kojemu vidimo (skalirano) odnos kombinacija i broja bodova za svaku početnu poziciju. Na njemu se vidi da igrač koji počinje kao drugi u prosjeku ima najveći broj odgovarajućih kombinacija. Vrijednosti na drugom grafu su skalirane kako bi se bolje mogao promatrati odnos između broja odgovarajućih kombinacija i broja ostvarenih bodova.
+
+## Broj pobjeda svake početne pozicije
+
+```{r}
+pobjednici <- catan %>% filter(plasman == 1)
+ostali <- catan %>% filter(plasman != 1)
+brojPobjeda <- pobjednici %>% count(player)
+```
+
+```{r}
+ggplot(brojPobjeda, aes(x = player, y = n)) +
+  geom_bar(stat = "identity", fill = "dodgerblue") +
+  labs(title = "Broj pobjeda po poziciji igrača",
+       x = "Početna pozicija igrača",
+       y = "Broj pobjeda") +
+  theme_minimal()
+```
+
+Na sljedećem grafu vidimo kako je raspoređen ukupan broj pobjeda u ovih 50 partija. Igrači koji su započeli kao drugi potvrdili su svoju "dominaciju" s najvećim brojem pobjeda, ali iznenađujuće veliku prednost na drugom mjestu imaju igrači koji počinju kao treći (iznenađujuću zbog sličnog prosjeka kao ostale tri pozicije). Je li riječ o slučajnosti zbog malog uzorka, možemo samo pretpostaviti.
+
+## Prikaz osvojenih neto resursa prema plasmanu
+
+Provjerit ćemo kakav je odnos razlike dobivenih i izgubljenih resursa prema konačnoj plasmanu. Za očekivati je da će igrači s boljim plasmanom imati veći broj neto resursa u partiji.
+
+```{r}
+ggplot(catan, aes(x = plasman, y = totalAvailable)) +
+  geom_boxplot(fill = "lightblue") +
+  labs(title = "Prikaz broja neto resursa prema plasmanu",
+       x = "Plasman",
+       y = "Neto resursi") +
+  theme_minimal()
+```
+
+```{r}
+ggplot(catan, aes(x = totalLoss, y = totalGain)) +
+  geom_point(aes(alpha = points), size = 3, color = "darkblue") +
+  geom_smooth(method = "lm", se = FALSE) +
+  scale_alpha_continuous(range = c(0.2, 1)) +
+  theme_minimal()
+```
+
+Hipoteza je potvrđena. Kao što je bilo očekivano, što je veći broj neto resursa, plasman je u prosjeku bolji. Na drugom grafu to isto potvrđujemo te vidimo da je veća razlika dobivenih i izgubljenih resursa obično znak većeg broja bodova.
+
+## Prikaz količine resursa dobivenih kroz tradeanje
+
+Nešto zanimljvije je pitanje kakav je odnos broja resursa dobivenih kroz razmjenu igrača i plasmana. Opet je pretpostavka da će igrači koji se više "tradeaju" ostvariti bolji plasman. Odmah ćemo i usporediti i samo pobjednike s ostalim igračima.
+
+```{r}
+ggplot(catan, aes(x = plasman, y = tradeGain)) +
+  geom_boxplot(fill = "lightblue") +
+  labs(title = "Prikaz broja resursa dobivenih kroz trade prema plasmanu",
+       x = "Plasman",
+       y = "Dobiveni trade resursi") +
+  theme_minimal()
+```
+
+```{r}
+ggplot(catan, aes(x = pobjednik, fill = pobjednik, y = tradeGain)) +
+  geom_boxplot() +
+  labs(title = "Usporedba dobivenih trade resursa pobjednika i ostalih",
+       x = "Pobjednik? (Da = 1, Ne = 0)",
+       y = "Dobiveni trade resursi",
+       fill = "Pobjednik? (Da = 1, Ne = 0)") +
+  scale_fill_manual(labels = c("Ne", "Da"), values = c("firebrick1", "dodgerblue")) +
+  theme_minimal()
+```
+
+Opet vidimo pozitivnu vezu između broja dobivenih resursa kroz "trade" i plasmana, doduše s anomalijom za treće mjesto. Ali grafovi su pokazali da igrači koji više razmjenjuju resurse s ostalim igračima u prosjeku ostvaraju bolje rezultate, što ima smisla. Rijetko kada će igrač imati savršeno posložene resurse i česta je pojava da hitno treba određeni resurs za igrati naselje, unaprijediti grad ili za uzeti development kartu, a za to je ipak potrebna komunikacija s drugim igračima i vještina pregovaranja.
+
+Za pobjedu, treba imati dobre diplomatske sposobnosti, odnosno treba se tradeati s drugim igračima!
+
+## Utjecaj položaja prvih settlementa na broj bodova
+
+Zanima nas koliko je kvalitetno postavljanje prva dva settlementa bitno za ostvarivanje pobjede. Promatrat ćemo odnos broja odgovarajućih kombinacija i broja osvojenih bodova.
+
+```{r}
+ggplot(catan, aes(x=combinations, y=points)) + stat_smooth(method = "lm", formula = y ~ x) + 
+  labs (title = "Ovisnost broja bodova o broju povoljnih ishoda bacanja kockica",
+        y = "Broj bodova",
+        x = "Broj povoljnih kombinacija") + 
+  theme_minimal()
+```
+
+Graf pokazuje da je boljim odabirom lokacija za prva dva naselja očekivani broj veći, što je i očekivano. Izbor prva dva settlementa vrlo je bitan aspekt igre i ukoliko on nije odrađen na dobar način, šanse za pobjedu su umanjene. To da boljim izborom prva dva naselja u pravilu ostvarujemo više bodova pokazuje da je jako važno izabrati polja sa što većim brojem povoljnih kombinacija, ali isto tako pokazuje da faktor sreće nije toliko velik te da i mi sa svojim odlukama definitvno utječemo na ishod partije.
+
+## Donosi li neki resurs posebnu prednost?
+
+Posljednje pitanje koje smo si postavili je: donosi li neki resurs posebnu prednost? Ono što ćemo napraviti je usporediti resurse na koje su pobjednici stavljali svoje početne settlemente i resurse na koje su stavljali ostali igrači i vidjeti postoji li neka izraženija razlika.
+
+```{r}
+winnerL <- sum(pobjednici$...17 == 'L') + sum(pobjednici$...19 == 'L') + sum(pobjednici$...21 == 'L') + sum(pobjednici$...23 == 'L') + sum(pobjednici$...25 == 'L') + sum(pobjednici$...27 == 'L')
+
+winnerC <- sum(pobjednici$...17 == 'C') + sum(pobjednici$...19 == 'C') + sum(pobjednici$...21 == 'C') + sum(pobjednici$...23 == 'C') + sum(pobjednici$...25 == 'C') + sum(pobjednici$...27 == 'C')
+
+winnerS <- sum(pobjednici$...17 == 'S') + sum(pobjednici$...19 == 'S') + sum(pobjednici$...21 == 'S') + sum(pobjednici$...23 == 'S') + sum(pobjednici$...25 == 'S') + sum(pobjednici$...27 == 'S')
+
+winnerW <- sum(pobjednici$...17 == 'W') + sum(pobjednici$...19 == 'W') + sum(pobjednici$...21 == 'W') + sum(pobjednici$...23 == 'W') + sum(pobjednici$...25 == 'W') + sum(pobjednici$...27 == 'W')
+
+winnerO <- sum(pobjednici$...17 == 'O') + sum(pobjednici$...19 == 'O') + sum(pobjednici$...21 == 'O') + sum(pobjednici$...23 == 'O') + sum(pobjednici$...25 == 'O') + sum(pobjednici$...27 == 'O')
+
+w <- c(winnerL, winnerC, winnerS, winnerW, winnerO) * 100 / 299
+```
+
+```{r}
+restL <- sum(ostali$...17 == 'L') + sum(ostali$...19 == 'L') + sum(ostali$...21 == 'L') + sum(ostali$...23 == 'L') + sum(ostali$...25 == 'L') + sum(ostali$...27 == 'L')
+
+restC <- sum(ostali$...17 == 'C') + sum(ostali$...19 == 'C') + sum(ostali$...21 == 'C') + sum(ostali$...23 == 'C') + sum(ostali$...25 == 'C') + sum(ostali$...27 == 'C')
+
+restS <- sum(ostali$...17 == 'S') + sum(ostali$...19 == 'S') + sum(ostali$...21 == 'S') + sum(ostali$...23 == 'S') + sum(ostali$...25 == 'S') + sum(ostali$...27 == 'S')
+
+restW <- sum(ostali$...17 == 'W') + sum(ostali$...19 == 'W') + sum(ostali$...21 == 'W') + sum(ostali$...23 == 'W') + sum(ostali$...25 == 'W') + sum(ostali$...27 == 'W')
+
+restO <- sum(ostali$...17 == 'O') + sum(ostali$...19 == 'O') + sum(ostali$...21 == 'O') + sum(ostali$...23 == 'O') + sum(ostali$...25 == 'O') + sum(ostali$...27 == 'O')
+
+rest3G <- sum(ostali$...17 == '3G') + sum(ostali$...19 == '3G') + sum(ostali$...21 == '3G') + sum(ostali$...23 == '3G') + sum(ostali$...25 == '3G') + sum(ostali$...27 == '3G')
+
+rest2L <- sum(ostali$...17 == '2L') + sum(ostali$...19 == '2L') + sum(ostali$...21 == '2L') + sum(ostali$...23 == '2L') + sum(ostali$...25 == '2L') + sum(ostali$...27 == '2L')
+
+rest2C <- sum(ostali$...17 == '2C') + sum(ostali$...19 == '2C') + sum(ostali$...21 == '2C') + sum(ostali$...23 == '2C') + sum(ostali$...25 == '2C') + sum(ostali$...27 == '2C')
+
+rest2S <- sum(ostali$...17 == '2S') + sum(ostali$...19 == '2S') + sum(ostali$...21 == '2S') + sum(ostali$...23 == '2S') + sum(ostali$...25 == '2S') + sum(ostali$...27 == '2S')
+
+rest2W <- sum(ostali$...17 == '2W') + sum(ostali$...19 == '2W') + sum(ostali$...21 == '2W') + sum(ostali$...23 == '2W') + sum(ostali$...25 == '2W') + sum(ostali$...27 == '2W')
+
+rest2O <- sum(ostali$...17 == '2O') + sum(ostali$...19 == '2O') + sum(ostali$...21 == '2O') + sum(ostali$...23 == '2O') + sum(ostali$...25 == '2O') + sum(ostali$...27 == '2O')
+
+restD <- sum(ostali$...17 == 'D') + sum(ostali$...19 == 'D') + sum(ostali$...21 == 'D') + sum(ostali$...23 == 'D') + sum(pobjednici$...25 == 'D') + sum(ostali$...27 == 'D')
+
+r <- c(restL, restC, restS, restW, restO) * 100 / 899
+```
+
+```{r}
+winnerdf <- data.frame(imena = c("Drvo", "Cigla", "Ovca", "Žito", "Kamen"), vrijW = w, vrijL = r)
+
+catanm <- melt(winnerdf, id.vars = "imena", measure.vars = c("vrijW", "vrijL"),
+                     variable.name = "Ishod", value.name = "Kolicina")
+
+ggplot(catanm, aes(x = imena, y = Kolicina, fill = Ishod)) +
+  geom_bar(stat = "identity", position = "dodge") +
+  labs(title = "Izbor resursa na kojima su izgrađeni početni settlementi",
+       x = "Resurs",
+       y = "Količina (u %)",
+       fill = "Pobjednik?") +
+  scale_fill_manual(labels = c("Da", "Ne"), values = c("dodgerblue", "firebrick1")) +
+  theme_minimal()
+```
+
+Ne primijećujemo neku značajniju razliku. Količina kamena i cigli gotovo je identična i za jedne i za druge, dok je najveća razlika u količini ovaca. Naravno, to ne mora značiti da su ovce te koje donose prevagu, naročito ne na ovako malom uzorku, a ni razlika nije velika. Možemo zaključiti da u ovom skupu podataka ne primijećujemo neku povezanost između biranja nekih specifičnih resursa i dolaska do pobjede.
+
+## Zaključak
+
+Za ostvariti pobjedu u Catanu potrebno je više faktora. Bitan je dobar izbor početnih settlementa, potrebna je suradnja s drugim igračima (u smisla tradeanja), a potrebno je i nešto sreće. Početna pozicija isto može doprinjeti u u putu prema pobjedi, ali to je povezano sa izgradnjom početnim settlementa jer nemaju svi igrači jednake uvjete. U konačnici, svaka partija Catana je neovisna zato što se raspored polja na ploči i brojevi na njima uvijek mijenjaju, raspodjela bacanja će uvijek biti drugačija i ne postoji jedinstvena formula za uspjeh.
